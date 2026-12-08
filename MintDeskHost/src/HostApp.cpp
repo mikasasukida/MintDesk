@@ -14,6 +14,7 @@
 #include <cctype>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #pragma comment(lib, "iphlpapi.lib")
@@ -25,17 +26,20 @@ constexpr int kFilesButton = 1003;
 constexpr int kConfigButton = 1004;
 constexpr int kRefreshButton = 1005;
 constexpr int kUpdateButton = 1006;
+constexpr int kApplyVideoButton = 1007;
 constexpr int kDownloadButtonBase = 7000;
 constexpr UINT_PTR kTimerId = 1;
 constexpr UINT kStatusMessage = WM_APP + 1;
 constexpr UINT kUpdateFinishedMessage = WM_APP + 2;
-constexpr wchar_t kCurrentVersion[] = L"0.2.13";
+constexpr wchar_t kCurrentVersion[] = L"0.3.0";
 constexpr wchar_t kManifestUrl[] = L"https://api.github.com/repos/mikasasukida/MintDesk/contents/release/latest.json?ref=main";
 
 HWND g_status = nullptr;
 HWND g_ip = nullptr;
 HWND g_start = nullptr;
 HWND g_stop = nullptr;
+HWND g_resolutionCombo = nullptr;
+HWND g_fpsCombo = nullptr;
 HWND g_dropZone = nullptr;
 HANDLE g_hostProcess = nullptr;
 HFONT g_titleFont = nullptr;
@@ -44,6 +48,18 @@ HBRUSH g_panelBrush = nullptr;
 bool g_updateRunning = false;
 bool g_dropZoneMinimized = false;
 int g_offerScroll = 0;
+const std::vector<std::pair<std::wstring, std::wstring>> kResolutionOptions{
+    {L"Native display", L"native"},
+    {L"2560 x 1600", L"2560x1600"},
+    {L"2560 x 1440", L"2560x1440"},
+    {L"1920 x 1200", L"1920x1200"},
+    {L"1920 x 1080", L"1920x1080"},
+    {L"1600 x 900", L"1600x900"},
+    {L"1280 x 720", L"1280x720"},
+};
+const std::vector<std::wstring> kFrameRateOptions{
+    L"15 FPS", L"24 FPS", L"30 FPS", L"45 FPS", L"60 FPS", L"90 FPS", L"120 FPS"
+};
 
 struct IncomingOffer {
     std::wstring id;
@@ -445,6 +461,57 @@ void StopHost() {
     RefreshUi();
 }
 
+void LoadVideoSettingsIntoControls() {
+    const auto config = AppDirectory() / L"MintDeskHost.ini";
+    wchar_t resolution[64] = L"native";
+    wchar_t fps[16] = L"60";
+    GetPrivateProfileStringW(L"MintDesk", L"resolution", L"native", resolution, 64, config.c_str());
+    GetPrivateProfileStringW(L"MintDesk", L"fps", L"60", fps, 16, config.c_str());
+
+    for (size_t index = 0; index < kResolutionOptions.size(); ++index) {
+        if (kResolutionOptions[index].second == resolution) {
+            SendMessageW(g_resolutionCombo, CB_SETCURSEL, index, 0);
+            break;
+        }
+    }
+    const std::wstring fpsValue = std::wstring(fps) + L" FPS";
+    for (size_t index = 0; index < kFrameRateOptions.size(); ++index) {
+        if (kFrameRateOptions[index] == fpsValue) {
+            SendMessageW(g_fpsCombo, CB_SETCURSEL, index, 0);
+            break;
+        }
+    }
+}
+
+void ApplyVideoSettings() {
+    const LRESULT resolutionIndex = SendMessageW(g_resolutionCombo, CB_GETCURSEL, 0, 0);
+    const LRESULT fpsIndex = SendMessageW(g_fpsCombo, CB_GETCURSEL, 0, 0);
+    if (resolutionIndex < 0 || fpsIndex < 0) {
+        SetStatus(L"Select a resolution and frame rate first.");
+        return;
+    }
+
+    const auto config = AppDirectory() / L"MintDeskHost.ini";
+    const auto& resolution = kResolutionOptions[static_cast<size_t>(resolutionIndex)].second;
+    const auto fps = std::to_wstring((fpsIndex == 0) ? 15 :
+        fpsIndex == 1 ? 24 : fpsIndex == 2 ? 30 : fpsIndex == 3 ? 45 :
+        fpsIndex == 4 ? 60 : fpsIndex == 5 ? 90 : 120);
+    if (!WritePrivateProfileStringW(L"MintDesk", L"resolution", resolution.c_str(), config.c_str()) ||
+        !WritePrivateProfileStringW(L"MintDesk", L"fps", fps.c_str(), config.c_str())) {
+        SetStatus(L"Could not save video settings.");
+        return;
+    }
+
+    const bool restart = IsHostRunning();
+    if (restart) {
+        StopHost();
+        StartHost();
+        SetStatus(L"Video settings applied. Reconnect the tablet to use the new stream.");
+    } else {
+        SetStatus(L"Video settings saved. They will apply when Host starts.");
+    }
+}
+
 void OpenPath(const std::filesystem::path& path) {
     std::filesystem::create_directories(path);
     ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
@@ -671,17 +738,36 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         makeStatic(L"Remote desktop host", 38, 74, 400, 26, g_bodyFont);
         makeStatic(L"This PC", 38, 144, 300, 30, g_bodyFont);
         g_ip = makeStatic(L"Detecting network...", 38, 178, 430, 28, g_bodyFont);
-        g_status = makeStatic(L"Host is stopped", 38, 238, 430, 32, g_bodyFont);
+        makeStatic(L"Video quality", 38, 224, 220, 26, g_bodyFont);
+        makeStatic(L"Resolution", 38, 258, 120, 24, g_bodyFont);
+        makeStatic(L"Refresh rate", 300, 258, 120, 24, g_bodyFont);
+        g_resolutionCombo = CreateWindowW(L"COMBOBOX", nullptr,
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
+            38, 282, 230, 220, window, nullptr, GetModuleHandleW(nullptr), nullptr);
+        g_fpsCombo = CreateWindowW(L"COMBOBOX", nullptr,
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
+            300, 282, 150, 220, window, nullptr, GetModuleHandleW(nullptr), nullptr);
+        for (const auto& option : kResolutionOptions) {
+            SendMessageW(g_resolutionCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(option.first.c_str()));
+        }
+        for (const auto& option : kFrameRateOptions) {
+            SendMessageW(g_fpsCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(option.c_str()));
+        }
+        SendMessageW(g_resolutionCombo, WM_SETFONT, reinterpret_cast<WPARAM>(g_bodyFont), TRUE);
+        SendMessageW(g_fpsCombo, WM_SETFONT, reinterpret_cast<WPARAM>(g_bodyFont), TRUE);
+        g_status = makeStatic(L"Host is stopped", 38, 320, 700, 30, g_bodyFont);
+        makeButton(L"Apply video settings", kApplyVideoButton, 480, 278, 230);
         g_dropZone = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, L"MintDeskDropZone", nullptr,
                                      WS_POPUP | WS_BORDER,
                                      0, 0, 540, 240, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
-        g_start = makeButton(L"Start Host", kStartButton, 38, 302, 150);
-        g_stop = makeButton(L"Stop", kStopButton, 202, 302, 120);
-        makeButton(L"Open received files", kFilesButton, 38, 378, 210);
-        makeButton(L"Open config", kConfigButton, 264, 378, 150);
-        makeButton(L"Refresh", kRefreshButton, 430, 378, 120);
-        makeButton(L"Check updates", kUpdateButton, 568, 378, 150);
-        makeStatic(L"Use the upload box for files. Small clipboard copies are still supported.", 38, 450, 700, 30, g_bodyFont);
+        g_start = makeButton(L"Start Host", kStartButton, 38, 368, 150);
+        g_stop = makeButton(L"Stop", kStopButton, 202, 368, 120);
+        makeButton(L"Open received files", kFilesButton, 38, 444, 210);
+        makeButton(L"Open config", kConfigButton, 264, 444, 150);
+        makeButton(L"Refresh", kRefreshButton, 430, 444, 120);
+        makeButton(L"Check updates", kUpdateButton, 568, 444, 150);
+        makeStatic(L"Changes restart the Host video stream. Reconnect the tablet afterward.", 38, 510, 700, 30, g_bodyFont);
+        LoadVideoSettingsIntoControls();
         SetTimer(window, kTimerId, 1000, nullptr);
         RefreshUi();
         return 0;
@@ -727,6 +813,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         }
         case kRefreshButton: RefreshUi(); return 0;
         case kUpdateButton: CheckForUpdates(window); return 0;
+        case kApplyVideoButton: ApplyVideoSettings(); return 0;
         default: break;
         }
         break;
@@ -785,7 +872,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int showCommand) {
         CW_USEDEFAULT,
         CW_USEDEFAULT,
         780,
-        560,
+        620,
         nullptr,
         nullptr,
         instance,

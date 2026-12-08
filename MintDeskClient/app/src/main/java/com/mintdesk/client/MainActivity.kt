@@ -1458,12 +1458,14 @@ class MainActivity : Activity() {
 
         when (event.action) {
             KeyEvent.ACTION_DOWN -> {
-                if (event.repeatCount == 0) {
-                    activeReceiver.sendKeyEvent(
-                        H264SocketReceiver.KEY_ACTION_DOWN,
-                        virtualKey
-                    )
-                }
+                activeReceiver.sendKeyEvent(
+                    if (event.repeatCount == 0) {
+                        H264SocketReceiver.KEY_ACTION_DOWN
+                    } else {
+                        H264SocketReceiver.KEY_ACTION_PRESS
+                    },
+                    virtualKey
+                )
                 return true
             }
             KeyEvent.ACTION_UP -> {
