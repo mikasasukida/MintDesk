@@ -11,7 +11,8 @@ class MediaCodecDecoder(
     private val surface: Surface,
     private val width: Int,
     private val height: Int,
-    private val onStatus: (String) -> Unit
+    private val onStatus: (String) -> Unit,
+    private val onVideoSize: (Int, Int) -> Unit
 ) {
     private var codec: MediaCodec? = null
     private var ptsUs = 0L
@@ -122,7 +123,18 @@ class MediaCodecDecoder(
             when (val outputIndex = decoder.dequeueOutputBuffer(info, timeoutUs)) {
                 MediaCodec.INFO_TRY_AGAIN_LATER -> return
                 MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                    onStatus("Decoder format: ${decoder.outputFormat}")
+                    val format = decoder.outputFormat
+                    val left = if (format.containsKey(MediaFormat.KEY_CROP_LEFT)) format.getInteger(MediaFormat.KEY_CROP_LEFT) else 0
+                    val top = if (format.containsKey(MediaFormat.KEY_CROP_TOP)) format.getInteger(MediaFormat.KEY_CROP_TOP) else 0
+                    val right = if (format.containsKey(MediaFormat.KEY_CROP_RIGHT)) format.getInteger(MediaFormat.KEY_CROP_RIGHT) else format.getInteger(MediaFormat.KEY_WIDTH) - 1
+                    val bottom = if (format.containsKey(MediaFormat.KEY_CROP_BOTTOM)) format.getInteger(MediaFormat.KEY_CROP_BOTTOM) else format.getInteger(MediaFormat.KEY_HEIGHT) - 1
+                    val width = right - left + 1
+                    val height = bottom - top + 1
+                    if (width > 0 && height > 0) {
+                        onVideoSize(width, height)
+                        Log.i(TAG, "Video output size ${width}x$height")
+                    }
+                    onStatus("Decoder format: $format")
                 }
                 MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED -> Unit
                 else -> {

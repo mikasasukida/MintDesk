@@ -20,6 +20,7 @@ class H264SocketReceiver(
     private val port: Int,
     private val surface: Surface,
     private val onStatus: (String) -> Unit,
+    private val onVideoSize: (Int, Int) -> Unit,
     private val onFileOffer: (String, Long) -> Unit,
     private val onStopped: () -> Unit
 ) {
@@ -235,7 +236,8 @@ class H264SocketReceiver(
                 surface = surface,
                 width = 2560,
                 height = 1600,
-                onStatus = onStatus
+                onStatus = onStatus,
+                onVideoSize = onVideoSize
             )
             decoder.start()
 

@@ -16,6 +16,7 @@ MintDesk is an experimental remote desktop/control project for personal campus-n
 - Host-side configurable stream resolution and FPS.
 - Bidirectional clipboard text, screenshot, and file transfer.
 - Android `F10` file panel for received files and sending files back to Windows.
+- Android client can check GitHub for updates and install downloaded APKs through Android's system installer.
 - Drag files onto the dedicated upload box in the Windows Host window to queue them for Android transfer.
 - No application-level 100 MB file limit; practical limits still depend on available memory and storage.
 - Windows clipboard files are offered to Android first; the user chooses when to download them.
@@ -90,6 +91,11 @@ Build environment used during development:
 - CMake
 
 The current client targets `arm64-v8a`.
+
+Android debug build version `0.1.3` is available at
+[`release/MintDeskClient-debug.apk`](release/MintDeskClient-debug.apk). The app
+checks [`release/android-latest.json`](release/android-latest.json) when the
+user taps **检查更新**.
 
 ## Status
 

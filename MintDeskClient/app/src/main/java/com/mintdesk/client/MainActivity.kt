@@ -1,8 +1,11 @@
 package com.mintdesk.client
 
 import android.app.Activity
+import android.app.AlertDialog
+import android.app.PendingIntent
 import android.content.ContentUris
 import android.content.Intent
+import android.content.pm.PackageInstaller
 import android.graphics.SurfaceTexture
 import android.net.Uri
 import android.os.Build
@@ -10,6 +13,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.os.Handler
 import android.os.Looper
 import android.text.Editable
@@ -28,7 +32,12 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 
 class MainActivity : Activity() {
     private lateinit var videoView: TextureView
@@ -51,6 +60,7 @@ class MainActivity : Activity() {
     private lateinit var deviceAddressText: TextView
     private lateinit var deviceStatusText: TextView
     private lateinit var deviceConnectButton: Button
+    private lateinit var checkUpdateButton: Button
     private lateinit var filePanel: LinearLayout
     private lateinit var filePanelTitle: TextView
     private lateinit var filePanelStatus: TextView
@@ -60,6 +70,9 @@ class MainActivity : Activity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var surface: Surface? = null
     private var receiver: H264SocketReceiver? = null
+    private var streamVideoWidth = VIDEO_WIDTH
+    private var streamVideoHeight = VIDEO_HEIGHT
+    private val shiftedNumberKeys = mutableSetOf<Int>()
     private var videoTouchActive = false
     private var leftButtonDown = false
     private var mousePrimaryDown = false
@@ -80,6 +93,8 @@ class MainActivity : Activity() {
     private var hasLastGameMouse = false
     private var remoteFullscreen = false
     private var filePanelVisible = false
+    private var updateInProgress = false
+    private var pendingUpdateApk: File? = null
     private val pendingRemoteFiles = linkedMapOf<String, Long>()
     private var lastGameMouseX = 0f
     private var lastGameMouseY = 0f
@@ -108,6 +123,7 @@ class MainActivity : Activity() {
         deviceAddressText = findViewById(R.id.deviceAddressText)
         deviceStatusText = findViewById(R.id.deviceStatusText)
         deviceConnectButton = findViewById(R.id.deviceConnectButton)
+        checkUpdateButton = findViewById(R.id.checkUpdateButton)
         filePanel = findViewById(R.id.filePanel)
         filePanelTitle = findViewById(R.id.filePanelTitle)
         filePanelStatus = findViewById(R.id.filePanelStatus)
@@ -172,6 +188,8 @@ class MainActivity : Activity() {
                 startReceiver()
             }
         }
+
+        checkUpdateButton.setOnClickListener { checkForAppUpdate() }
 
         deviceCard.setOnClickListener {
             if (receiver == null) {
@@ -432,6 +450,159 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && packageManager.canRequestPackageInstalls()) {
+            pendingUpdateApk?.let { apk ->
+                pendingUpdateApk = null
+                installUpdateApk(apk)
+            }
+        }
+    }
+
+    private fun checkForAppUpdate() {
+        if (updateInProgress) return
+        updateInProgress = true
+        checkUpdateButton.isEnabled = false
+        setStatus("正在检查更新…")
+
+        Thread {
+            var connection: HttpURLConnection? = null
+            try {
+                connection = (URL(UPDATE_MANIFEST_URL).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 12_000
+                    readTimeout = 20_000
+                    setRequestProperty("User-Agent", "MintDeskClient/${BuildConfig.VERSION_NAME}")
+                }
+                if (connection.responseCode !in 200..299) {
+                    error("更新服务器返回 ${connection.responseCode}")
+                }
+                val manifestText = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val manifest = JSONObject(manifestText)
+                val latestCode = manifest.getInt("versionCode")
+                val latestName = manifest.getString("versionName")
+                val downloadUrl = manifest.getString("downloadUrl")
+                val parsedUrl = URL(downloadUrl)
+                require(parsedUrl.protocol == "https" && parsedUrl.host == "raw.githubusercontent.com") {
+                    "更新地址无效"
+                }
+
+                mainHandler.post {
+                    updateInProgress = false
+                    checkUpdateButton.isEnabled = true
+                    if (latestCode <= BuildConfig.VERSION_CODE) {
+                        setStatus("当前已是最新版本（${BuildConfig.VERSION_NAME}）。")
+                    } else {
+                        AlertDialog.Builder(this)
+                            .setTitle("发现新版本 $latestName")
+                            .setMessage("当前版本：${BuildConfig.VERSION_NAME}\n是否下载并安装更新？")
+                            .setNegativeButton("稍后") { _, _ ->
+                                setStatus("已取消更新。")
+                            }
+                            .setPositiveButton("下载并安装") { _, _ ->
+                                downloadAppUpdate(downloadUrl, latestCode, latestName)
+                            }
+                            .show()
+                    }
+                }
+            } catch (error: Exception) {
+                Log.w(TAG, "App update check failed", error)
+                mainHandler.post {
+                    updateInProgress = false
+                    checkUpdateButton.isEnabled = true
+                    setStatus("检查更新失败：${error.message ?: error.javaClass.simpleName}")
+                }
+            } finally {
+                connection?.disconnect()
+            }
+        }.start()
+    }
+
+    private fun downloadAppUpdate(downloadUrl: String, versionCode: Int, versionName: String) {
+        if (updateInProgress) return
+        updateInProgress = true
+        checkUpdateButton.isEnabled = false
+        setStatus("正在下载 MintDeskClient $versionName…")
+
+        Thread {
+            var connection: HttpURLConnection? = null
+            try {
+                connection = (URL(downloadUrl).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 15_000
+                    readTimeout = 30_000
+                    instanceFollowRedirects = true
+                    setRequestProperty("User-Agent", "MintDeskClient/${BuildConfig.VERSION_NAME}")
+                }
+                if (connection.responseCode !in 200..299) {
+                    error("APK 下载失败，服务器返回 ${connection.responseCode}")
+                }
+
+                val updateDirectory = File(cacheDir, "updates").apply { mkdirs() }
+                val apk = File(updateDirectory, "MintDeskClient-$versionCode.apk")
+                connection.inputStream.use { input ->
+                    FileOutputStream(apk).use { output -> input.copyTo(output) }
+                }
+                require(apk.length() > 0L) { "下载到的 APK 为空" }
+
+                mainHandler.post {
+                    updateInProgress = false
+                    checkUpdateButton.isEnabled = true
+                    setStatus("下载完成，准备安装…")
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+                        pendingUpdateApk = apk
+                        setStatus("请允许 MintDeskClient 安装应用，返回后会继续安装。")
+                        startActivity(
+                            Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))
+                        )
+                    } else {
+                        installUpdateApk(apk)
+                    }
+                }
+            } catch (error: Exception) {
+                Log.w(TAG, "App update download failed", error)
+                mainHandler.post {
+                    updateInProgress = false
+                    checkUpdateButton.isEnabled = true
+                    setStatus("更新下载失败：${error.message ?: error.javaClass.simpleName}")
+                }
+            } finally {
+                connection?.disconnect()
+            }
+        }.start()
+    }
+
+    private fun installUpdateApk(apk: File) {
+        try {
+            val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+                setAppPackageName(packageName)
+                setSize(apk.length())
+            }
+            val installer = packageManager.packageInstaller
+            val sessionId = installer.createSession(params)
+            installer.openSession(sessionId).use { session ->
+                FileInputStream(apk).use { input ->
+                    session.openWrite("mintdesk-update.apk", 0, apk.length()).use { output ->
+                        input.copyTo(output)
+                        session.fsync(output)
+                    }
+                }
+                val statusIntent = Intent(this, AppUpdateInstallReceiver::class.java)
+                    .setAction(ACTION_UPDATE_INSTALL_STATUS)
+                val statusPendingIntent = PendingIntent.getBroadcast(
+                    this,
+                    sessionId,
+                    statusIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+                )
+                session.commit(statusPendingIntent.intentSender)
+            }
+            setStatus("正在打开 Android 安装确认…")
+        } catch (error: Exception) {
+            Log.e(TAG, "Could not start APK installer", error)
+            setStatus("无法启动安装：${error.message ?: error.javaClass.simpleName}")
+        }
+    }
+
     private fun startReceiver() {
         val targetSurface = surface
         if (targetSurface == null) {
@@ -456,6 +627,14 @@ class MainActivity : Activity() {
             port = port,
             surface = targetSurface,
             onStatus = ::setStatus,
+            onVideoSize = { width, height ->
+                mainHandler.post {
+                    streamVideoWidth = width.toFloat()
+                    streamVideoHeight = height.toFloat()
+                    adjustVideoLayout()
+                    Log.i(TAG, "Using remote video aspect ${width}x$height")
+                }
+            },
             onFileOffer = ::onFileOffer,
             onStopped = ::onReceiverStopped
         ).also { it.start() }
@@ -1405,11 +1584,11 @@ class MainActivity : Activity() {
         if (viewWidth <= 0 || viewHeight <= 0) return null
 
         val scale = minOf(
-            viewWidth.toFloat() / VIDEO_WIDTH,
-            viewHeight.toFloat() / VIDEO_HEIGHT
+            viewWidth.toFloat() / streamVideoWidth,
+            viewHeight.toFloat() / streamVideoHeight
         )
-        val videoWidthOnScreen = VIDEO_WIDTH * scale
-        val videoHeightOnScreen = VIDEO_HEIGHT * scale
+        val videoWidthOnScreen = streamVideoWidth * scale
+        val videoHeightOnScreen = streamVideoHeight * scale
         val offsetX = (viewWidth - videoWidthOnScreen) / 2f
         val offsetY = (viewHeight - videoHeightOnScreen) / 2f
 
@@ -1450,6 +1629,19 @@ class MainActivity : Activity() {
         activeReceiver: H264SocketReceiver,
         event: KeyEvent
     ): Boolean {
+        if (event.action == KeyEvent.ACTION_UP && shiftedNumberKeys.remove(event.keyCode)) {
+            return true
+        }
+
+        if (event.action == KeyEvent.ACTION_DOWN && event.isShiftPressed) {
+            val symbol = shiftedNumberSymbol(event.keyCode)
+            if (symbol != 0) {
+                shiftedNumberKeys.add(event.keyCode)
+                activeReceiver.sendText(symbol)
+                return true
+            }
+        }
+
         val virtualKey = androidKeyToWindowsVirtualKey(event.keyCode)
 
         if (virtualKey == 0) {
@@ -1478,6 +1670,20 @@ class MainActivity : Activity() {
         }
 
         return false
+    }
+
+    private fun shiftedNumberSymbol(keyCode: Int): Int = when (keyCode) {
+        KeyEvent.KEYCODE_1 -> '!'.code
+        KeyEvent.KEYCODE_2 -> '@'.code
+        KeyEvent.KEYCODE_3 -> '#'.code
+        KeyEvent.KEYCODE_4 -> '$'.code
+        KeyEvent.KEYCODE_5 -> '%'.code
+        KeyEvent.KEYCODE_6 -> '^'.code
+        KeyEvent.KEYCODE_7 -> '&'.code
+        KeyEvent.KEYCODE_8 -> '*'.code
+        KeyEvent.KEYCODE_9 -> '('.code
+        KeyEvent.KEYCODE_0 -> ')'.code
+        else -> 0
     }
 
     private fun androidKeyToWindowsVirtualKey(keyCode: Int): Int {
@@ -1596,11 +1802,11 @@ class MainActivity : Activity() {
         if (containerWidth <= 0 || containerHeight <= 0) return
 
         val scale = minOf(
-            containerWidth.toFloat() / VIDEO_WIDTH,
-            containerHeight.toFloat() / VIDEO_HEIGHT
+            containerWidth.toFloat() / streamVideoWidth,
+            containerHeight.toFloat() / streamVideoHeight
         )
-        val targetWidth = (VIDEO_WIDTH * scale).toInt().coerceAtLeast(1)
-        val targetHeight = (VIDEO_HEIGHT * scale).toInt().coerceAtLeast(1)
+        val targetWidth = (streamVideoWidth * scale).toInt().coerceAtLeast(1)
+        val targetHeight = (streamVideoHeight * scale).toInt().coerceAtLeast(1)
         val params = videoView.layoutParams as FrameLayout.LayoutParams
 
         if (params.width == targetWidth && params.height == targetHeight) {
@@ -1617,6 +1823,8 @@ class MainActivity : Activity() {
     companion object {
         private const val TAG = "MintDeskActivity"
         private const val PREFS_NAME = "mintdesk_devices"
+        private const val UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/mikasasukida/MintDesk/main/release/android-latest.json"
+        private const val ACTION_UPDATE_INSTALL_STATUS = "com.mintdesk.client.UPDATE_INSTALL_STATUS"
         private const val PREF_HOST = "host"
         private const val PREF_PORT = "port"
         private const val PREF_LAST_SAVED_AT = "last_saved_at"
