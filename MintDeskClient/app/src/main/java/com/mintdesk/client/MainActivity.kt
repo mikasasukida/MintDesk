@@ -485,10 +485,13 @@ class MainActivity : Activity() {
         Thread {
             var connection: HttpURLConnection? = null
             try {
-                connection = (URL(UPDATE_MANIFEST_URL).openConnection() as HttpURLConnection).apply {
+                val manifestUrl = URL("$UPDATE_MANIFEST_URL&t=${System.currentTimeMillis()}")
+                connection = (manifestUrl.openConnection() as HttpURLConnection).apply {
                     connectTimeout = 12_000
                     readTimeout = 20_000
                     setRequestProperty("User-Agent", "MintDeskClient/${BuildConfig.VERSION_NAME}")
+                    setRequestProperty("Cache-Control", "no-cache")
+                    setRequestProperty("Pragma", "no-cache")
                 }
                 if (connection.responseCode !in 200..299) {
                     error("更新服务器返回 ${connection.responseCode}")
@@ -559,6 +562,8 @@ class MainActivity : Activity() {
                     readTimeout = 30_000
                     instanceFollowRedirects = true
                     setRequestProperty("User-Agent", "MintDeskClient/${BuildConfig.VERSION_NAME}")
+                    setRequestProperty("Cache-Control", "no-cache")
+                    setRequestProperty("Pragma", "no-cache")
                 }
                 if (connection.responseCode !in 200..299) {
                     error("APK 下载失败，服务器返回 ${connection.responseCode}")
@@ -1878,7 +1883,7 @@ class MainActivity : Activity() {
     companion object {
         private const val TAG = "MintDeskActivity"
         private const val PREFS_NAME = "mintdesk_devices"
-        private const val UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/mikasasukida/MintDesk/main/release/android-latest.json"
+        private const val UPDATE_MANIFEST_URL = "https://github.com/mikasasukida/MintDesk/raw/refs/heads/main/release/android-latest.json?download=1"
         private const val ACTION_UPDATE_INSTALL_STATUS = "com.mintdesk.client.UPDATE_INSTALL_STATUS"
         private const val PREF_HOST = "host"
         private const val PREF_PORT = "port"
