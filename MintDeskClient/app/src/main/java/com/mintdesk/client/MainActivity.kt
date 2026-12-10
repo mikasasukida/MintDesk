@@ -72,7 +72,7 @@ class MainActivity : Activity() {
     private var receiver: H264SocketReceiver? = null
     private var streamVideoWidth = VIDEO_WIDTH
     private var streamVideoHeight = VIDEO_HEIGHT
-    private val shiftedNumberKeys = mutableSetOf<Int>()
+    private val unicodeSymbolKeys = mutableSetOf<Int>()
     private var videoTouchActive = false
     private var leftButtonDown = false
     private var mousePrimaryDown = false
@@ -1629,15 +1629,21 @@ class MainActivity : Activity() {
         activeReceiver: H264SocketReceiver,
         event: KeyEvent
     ): Boolean {
-        if (event.action == KeyEvent.ACTION_UP && shiftedNumberKeys.remove(event.keyCode)) {
+        if (event.action == KeyEvent.ACTION_UP && unicodeSymbolKeys.remove(event.keyCode)) {
             return true
         }
 
-        if (event.action == KeyEvent.ACTION_DOWN && event.isShiftPressed) {
-            val symbol = shiftedNumberSymbol(event.keyCode)
-            if (symbol != 0) {
-                shiftedNumberKeys.add(event.keyCode)
-                activeReceiver.sendText(symbol)
+        if (event.action == KeyEvent.ACTION_DOWN && event.keyCode in UNICODE_SYMBOL_KEY_CODES &&
+            !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed
+        ) {
+            val unicode = event.unicodeChar
+            val isDirectSymbolKey = event.keyCode in DIRECT_SYMBOL_KEY_CODES
+            if (unicode > 0 && !Character.isISOControl(unicode) &&
+                !Character.isLetterOrDigit(unicode) && (event.isShiftPressed || isDirectSymbolKey)
+            ) {
+                unicodeSymbolKeys.add(event.keyCode)
+                activeReceiver.sendText(unicode)
+                Log.d(TAG, "Sent keyboard symbol U+${unicode.toString(16).uppercase()} from key ${event.keyCode}")
                 return true
             }
         }
@@ -1670,20 +1676,6 @@ class MainActivity : Activity() {
         }
 
         return false
-    }
-
-    private fun shiftedNumberSymbol(keyCode: Int): Int = when (keyCode) {
-        KeyEvent.KEYCODE_1 -> '!'.code
-        KeyEvent.KEYCODE_2 -> '@'.code
-        KeyEvent.KEYCODE_3 -> '#'.code
-        KeyEvent.KEYCODE_4 -> '$'.code
-        KeyEvent.KEYCODE_5 -> '%'.code
-        KeyEvent.KEYCODE_6 -> '^'.code
-        KeyEvent.KEYCODE_7 -> '&'.code
-        KeyEvent.KEYCODE_8 -> '*'.code
-        KeyEvent.KEYCODE_9 -> '('.code
-        KeyEvent.KEYCODE_0 -> ')'.code
-        else -> 0
     }
 
     private fun androidKeyToWindowsVirtualKey(keyCode: Int): Int {
@@ -1822,6 +1814,29 @@ class MainActivity : Activity() {
 
     companion object {
         private const val TAG = "MintDeskActivity"
+        private val UNICODE_SYMBOL_KEY_CODES = (KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9).toSet() + setOf(
+            KeyEvent.KEYCODE_MINUS,
+            KeyEvent.KEYCODE_EQUALS,
+            KeyEvent.KEYCODE_LEFT_BRACKET,
+            KeyEvent.KEYCODE_RIGHT_BRACKET,
+            KeyEvent.KEYCODE_BACKSLASH,
+            KeyEvent.KEYCODE_SEMICOLON,
+            KeyEvent.KEYCODE_APOSTROPHE,
+            KeyEvent.KEYCODE_COMMA,
+            KeyEvent.KEYCODE_PERIOD,
+            KeyEvent.KEYCODE_SLASH,
+            KeyEvent.KEYCODE_GRAVE,
+            KeyEvent.KEYCODE_AT,
+            KeyEvent.KEYCODE_POUND,
+            KeyEvent.KEYCODE_PLUS,
+            KeyEvent.KEYCODE_STAR
+        )
+        private val DIRECT_SYMBOL_KEY_CODES = setOf(
+            KeyEvent.KEYCODE_AT,
+            KeyEvent.KEYCODE_POUND,
+            KeyEvent.KEYCODE_PLUS,
+            KeyEvent.KEYCODE_STAR
+        )
         private const val PREFS_NAME = "mintdesk_devices"
         private const val UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/mikasasukida/MintDesk/main/release/android-latest.json"
         private const val ACTION_UPDATE_INSTALL_STATUS = "com.mintdesk.client.UPDATE_INSTALL_STATUS"

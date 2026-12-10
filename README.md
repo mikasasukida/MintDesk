@@ -92,7 +92,7 @@ Build environment used during development:
 
 The current client targets `arm64-v8a`.
 
-Android debug build version `0.1.3` is available at
+Android debug build version `0.1.4` is available at
 [`release/MintDeskClient-debug.apk`](release/MintDeskClient-debug.apk). The app
 checks [`release/android-latest.json`](release/android-latest.json) when the
 user taps **检查更新**.
