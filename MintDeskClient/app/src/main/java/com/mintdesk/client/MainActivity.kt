@@ -30,6 +30,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONObject
@@ -65,6 +66,9 @@ class MainActivity : Activity() {
     private lateinit var filePanelTitle: TextView
     private lateinit var filePanelStatus: TextView
     private lateinit var fileListContainer: LinearLayout
+    private lateinit var historyToggleButton: Button
+    private lateinit var historyFilesScroll: ScrollView
+    private lateinit var historyListContainer: LinearLayout
     private lateinit var sendFileButton: Button
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -93,6 +97,8 @@ class MainActivity : Activity() {
     private var hasLastGameMouse = false
     private var remoteFullscreen = false
     private var filePanelVisible = false
+    private var historyExpanded = false
+    private var historyFileCount = 0
     private var updateInProgress = false
     private var pendingUpdateApk: File? = null
     private val pendingRemoteFiles = linkedMapOf<String, Long>()
@@ -128,6 +134,9 @@ class MainActivity : Activity() {
         filePanelTitle = findViewById(R.id.filePanelTitle)
         filePanelStatus = findViewById(R.id.filePanelStatus)
         fileListContainer = findViewById(R.id.fileListContainer)
+        historyToggleButton = findViewById(R.id.historyToggleButton)
+        historyFilesScroll = findViewById(R.id.historyFilesScroll)
+        historyListContainer = findViewById(R.id.historyListContainer)
         sendFileButton = findViewById(R.id.sendFileButton)
 
         loadSavedDevice()
@@ -216,6 +225,9 @@ class MainActivity : Activity() {
         }
         findViewById<Button>(R.id.closeFilesButton).setOnClickListener {
             hideFilePanel()
+        }
+        historyToggleButton.setOnClickListener {
+            setHistoryExpanded(!historyExpanded)
         }
         sendFileButton.setOnClickListener {
             chooseFileForPc()
@@ -844,6 +856,13 @@ class MainActivity : Activity() {
         if (filePanelVisible) {
             hideFilePanel()
         } else {
+            historyExpanded = false
+            historyFileCount = 0
+            historyFilesScroll.visibility = View.GONE
+            fileListContainer.removeAllViews()
+            historyListContainer.removeAllViews()
+            filePanelStatus.text = "选择文件发送到电脑，或下载电脑发来的文件。"
+            updateHistoryToggleLabel()
             filePanelVisible = true
             filePanel.visibility = View.VISIBLE
             refreshFileList()
@@ -902,7 +921,7 @@ class MainActivity : Activity() {
     }
 
     private fun refreshFileList() {
-        filePanelStatus.text = "Loading files..."
+        filePanelStatus.text = "正在读取文件…"
         Thread {
             val files = queryReceivedFiles()
             val pending = pendingRemoteFiles.toMap()
@@ -969,10 +988,18 @@ class MainActivity : Activity() {
 
     private fun renderFileList(files: List<RemoteFile>, pending: Map<String, Long>) {
         fileListContainer.removeAllViews()
-        filePanelStatus.text = if (files.isEmpty()) {
-            "No files in Downloads/MintDesk."
-        } else {
-            "${files.size} received item(s)"
+        historyListContainer.removeAllViews()
+        historyFileCount = files.size
+        filePanelStatus.text = "待下载 ${pending.size} 项 · 历史传输 ${files.size} 项"
+        updateHistoryToggleLabel()
+
+        if (pending.isEmpty()) {
+            fileListContainer.addView(TextView(this).apply {
+                text = "暂无电脑发来的待下载文件。"
+                setTextColor(android.graphics.Color.LTGRAY)
+                textSize = 14f
+                setPadding(12, 14, 12, 14)
+            })
         }
 
         pending.forEach { (name, size) ->
@@ -983,26 +1010,35 @@ class MainActivity : Activity() {
                 setBackgroundColor(android.graphics.Color.rgb(43, 49, 58))
             }
             val label = TextView(this).apply {
-                text = "$name\n${formatBytes(size)} · ready to download"
+                text = "$name\n${formatBytes(size)} · 等待下载"
                 setTextColor(android.graphics.Color.WHITE)
                 textSize = 14f
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
             val download = Button(this).apply {
-                text = "DOWNLOAD"
+                text = "下载"
                 setOnClickListener {
                     pendingRemoteFiles.remove(name)
                     receiver?.requestFile(name)
-                    filePanelStatus.text = "Downloading $name..."
+                    filePanelStatus.text = "正在下载 $name…"
                     refreshFileList()
                 }
             }
             row.addView(label)
-            row.addView(download, LinearLayout.LayoutParams(126, 44))
+            row.addView(download, LinearLayout.LayoutParams(84, 44))
             fileListContainer.addView(row, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { setMargins(0, 0, 0, 8) })
+        }
+
+        if (files.isEmpty()) {
+            historyListContainer.addView(TextView(this).apply {
+                text = "暂无已接收文件。"
+                setTextColor(android.graphics.Color.LTGRAY)
+                textSize = 14f
+                setPadding(12, 14, 12, 14)
+            })
         }
 
         files.forEach { file ->
@@ -1020,8 +1056,20 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
             params.setMargins(0, 0, 0, 8)
-            fileListContainer.addView(row, params)
+            historyListContainer.addView(row, params)
         }
+    }
+
+    private fun setHistoryExpanded(expanded: Boolean) {
+        historyExpanded = expanded
+        historyFilesScroll.visibility = if (expanded) View.VISIBLE else View.GONE
+        updateHistoryToggleLabel()
+    }
+
+    private fun updateHistoryToggleLabel() {
+        if (!::historyToggleButton.isInitialized) return
+        val action = if (historyExpanded) "收起" else "展开"
+        historyToggleButton.text = "历史传输（$historyFileCount）$action"
     }
 
     private fun formatBytes(size: Long): String {
@@ -1633,13 +1681,13 @@ class MainActivity : Activity() {
             return true
         }
 
-        if (event.action == KeyEvent.ACTION_DOWN && event.keyCode in UNICODE_SYMBOL_KEY_CODES &&
+        if (event.action == KeyEvent.ACTION_DOWN &&
             !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed
         ) {
             val unicode = event.unicodeChar
-            val isDirectSymbolKey = event.keyCode in DIRECT_SYMBOL_KEY_CODES
             if (unicode > 0 && !Character.isISOControl(unicode) &&
-                !Character.isLetterOrDigit(unicode) && (event.isShiftPressed || isDirectSymbolKey)
+                !Character.isWhitespace(unicode) && !Character.isSpaceChar(unicode) &&
+                !Character.isLetterOrDigit(unicode)
             ) {
                 unicodeSymbolKeys.add(event.keyCode)
                 activeReceiver.sendText(unicode)
@@ -1814,29 +1862,6 @@ class MainActivity : Activity() {
 
     companion object {
         private const val TAG = "MintDeskActivity"
-        private val UNICODE_SYMBOL_KEY_CODES = (KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9).toSet() + setOf(
-            KeyEvent.KEYCODE_MINUS,
-            KeyEvent.KEYCODE_EQUALS,
-            KeyEvent.KEYCODE_LEFT_BRACKET,
-            KeyEvent.KEYCODE_RIGHT_BRACKET,
-            KeyEvent.KEYCODE_BACKSLASH,
-            KeyEvent.KEYCODE_SEMICOLON,
-            KeyEvent.KEYCODE_APOSTROPHE,
-            KeyEvent.KEYCODE_COMMA,
-            KeyEvent.KEYCODE_PERIOD,
-            KeyEvent.KEYCODE_SLASH,
-            KeyEvent.KEYCODE_GRAVE,
-            KeyEvent.KEYCODE_AT,
-            KeyEvent.KEYCODE_POUND,
-            KeyEvent.KEYCODE_PLUS,
-            KeyEvent.KEYCODE_STAR
-        )
-        private val DIRECT_SYMBOL_KEY_CODES = setOf(
-            KeyEvent.KEYCODE_AT,
-            KeyEvent.KEYCODE_POUND,
-            KeyEvent.KEYCODE_PLUS,
-            KeyEvent.KEYCODE_STAR
-        )
         private const val PREFS_NAME = "mintdesk_devices"
         private const val UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/mikasasukida/MintDesk/main/release/android-latest.json"
         private const val ACTION_UPDATE_INSTALL_STATUS = "com.mintdesk.client.UPDATE_INSTALL_STATUS"
