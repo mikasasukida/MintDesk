@@ -27,11 +27,12 @@ constexpr int kConfigButton = 1004;
 constexpr int kRefreshButton = 1005;
 constexpr int kUpdateButton = 1006;
 constexpr int kApplyVideoButton = 1007;
+constexpr int kToggleFilePanelButton = 1008;
 constexpr int kDownloadButtonBase = 7000;
 constexpr UINT_PTR kTimerId = 1;
 constexpr UINT kStatusMessage = WM_APP + 1;
 constexpr UINT kUpdateFinishedMessage = WM_APP + 2;
-constexpr wchar_t kCurrentVersion[] = L"0.3.0";
+constexpr wchar_t kCurrentVersion[] = L"0.3.1";
 constexpr wchar_t kManifestUrl[] = L"https://api.github.com/repos/mikasasukida/MintDesk/contents/release/latest.json?ref=main";
 
 HWND g_status = nullptr;
@@ -40,6 +41,7 @@ HWND g_start = nullptr;
 HWND g_stop = nullptr;
 HWND g_resolutionCombo = nullptr;
 HWND g_fpsCombo = nullptr;
+HWND g_filePanelToggle = nullptr;
 HWND g_dropZone = nullptr;
 HANDLE g_hostProcess = nullptr;
 HFONT g_titleFont = nullptr;
@@ -49,16 +51,16 @@ bool g_updateRunning = false;
 bool g_dropZoneMinimized = false;
 int g_offerScroll = 0;
 const std::vector<std::pair<std::wstring, std::wstring>> kResolutionOptions{
-    {L"Native display", L"native"},
-    {L"2560 x 1600", L"2560x1600"},
-    {L"2560 x 1440", L"2560x1440"},
-    {L"1920 x 1200", L"1920x1200"},
-    {L"1920 x 1080", L"1920x1080"},
-    {L"1600 x 900", L"1600x900"},
-    {L"1280 x 720", L"1280x720"},
+    {L"原生分辨率", L"native"},
+    {L"2560 x 1600 像素", L"2560x1600"},
+    {L"2560 x 1440 像素", L"2560x1440"},
+    {L"1920 x 1200 像素", L"1920x1200"},
+    {L"1920 x 1080 像素", L"1920x1080"},
+    {L"1600 x 900 像素", L"1600x900"},
+    {L"1280 x 720 像素", L"1280x720"},
 };
 const std::vector<std::wstring> kFrameRateOptions{
-    L"15 FPS", L"24 FPS", L"30 FPS", L"45 FPS", L"60 FPS", L"90 FPS", L"120 FPS"
+    L"15 帧/秒", L"24 帧/秒", L"30 帧/秒", L"45 帧/秒", L"60 帧/秒", L"90 帧/秒", L"120 帧/秒"
 };
 
 struct IncomingOffer {
@@ -359,7 +361,7 @@ void RefreshIncomingOffers(bool forceControls = false) {
                 }
                 HWND button = CreateWindowW(
                     L"BUTTON",
-                    L"DOWNLOAD",
+                    L"下载",
                     WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
                     414,
                     83 + visible * 52,
@@ -402,13 +404,13 @@ std::wstring FormatBytes(uint64_t size) {
 
 void RefreshUi() {
     if (g_ip) {
-        SetWindowTextW(g_ip, (L"IPv4  " + CurrentIPv4() + L"    |    Video 9000    Input 9001    Files 9002").c_str());
+        SetWindowTextW(g_ip, (L"IPv4  " + CurrentIPv4() + L"    |    视频 9000    控制 9001    文件 9002").c_str());
     }
 
     const bool running = IsHostRunning();
     EnableWindow(g_start, running ? FALSE : TRUE);
     EnableWindow(g_stop, running ? TRUE : FALSE);
-    SetStatus(running ? L"Host is running and ready for connections" : L"Host is stopped");
+    SetStatus(running ? L"主机运行中，可以连接" : L"主机未启动");
     RefreshIncomingOffers();
 }
 
@@ -474,7 +476,7 @@ void LoadVideoSettingsIntoControls() {
             break;
         }
     }
-    const std::wstring fpsValue = std::wstring(fps) + L" FPS";
+    const std::wstring fpsValue = std::wstring(fps) + L" 帧/秒";
     for (size_t index = 0; index < kFrameRateOptions.size(); ++index) {
         if (kFrameRateOptions[index] == fpsValue) {
             SendMessageW(g_fpsCombo, CB_SETCURSEL, index, 0);
@@ -487,7 +489,7 @@ void ApplyVideoSettings() {
     const LRESULT resolutionIndex = SendMessageW(g_resolutionCombo, CB_GETCURSEL, 0, 0);
     const LRESULT fpsIndex = SendMessageW(g_fpsCombo, CB_GETCURSEL, 0, 0);
     if (resolutionIndex < 0 || fpsIndex < 0) {
-        SetStatus(L"Select a resolution and frame rate first.");
+        SetStatus(L"请先选择分辨率和帧率。");
         return;
     }
 
@@ -498,7 +500,7 @@ void ApplyVideoSettings() {
         fpsIndex == 4 ? 60 : fpsIndex == 5 ? 90 : 120);
     if (!WritePrivateProfileStringW(L"MintDesk", L"resolution", resolution.c_str(), config.c_str()) ||
         !WritePrivateProfileStringW(L"MintDesk", L"fps", fps.c_str(), config.c_str())) {
-        SetStatus(L"Could not save video settings.");
+        SetStatus(L"画面设置保存失败。");
         return;
     }
 
@@ -506,10 +508,28 @@ void ApplyVideoSettings() {
     if (restart) {
         StopHost();
         StartHost();
-        SetStatus(L"Video settings applied. Reconnect the tablet to use the new stream.");
+        SetStatus(L"画面设置已应用，请在平板重新连接。");
     } else {
-        SetStatus(L"Video settings saved. They will apply when Host starts.");
+        SetStatus(L"画面设置已保存，启动主机后生效。");
     }
+}
+
+void ToggleFilePanel() {
+    if (!g_dropZone || !g_filePanelToggle) {
+        return;
+    }
+    if (IsWindowVisible(g_dropZone)) {
+        ShowWindow(g_dropZone, SW_HIDE);
+        SetWindowTextW(g_filePanelToggle, L"显示文件栏");
+        return;
+    }
+
+    g_dropZoneMinimized = false;
+    SetWindowPos(g_dropZone, HWND_TOPMOST, 0, 0, 540, 240,
+                 SWP_NOMOVE | SWP_SHOWWINDOW | SWP_NOACTIVATE);
+    RefreshIncomingOffers(true);
+    InvalidateRect(g_dropZone, nullptr, TRUE);
+    SetWindowTextW(g_filePanelToggle, L"隐藏文件栏");
 }
 
 void OpenPath(const std::filesystem::path& path) {
@@ -650,7 +670,7 @@ LRESULT CALLBACK DropZoneProc(HWND window, UINT message, WPARAM wParam, LPARAM l
         SetTextColor(dc, RGB(225, 235, 245));
         SelectObject(dc, g_bodyFont);
         RECT title = {12, 4, bounds.right - 38, 30};
-        DrawTextW(dc, L"MintDesk Files", -1, &title, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        DrawTextW(dc, L"MintDesk 文件传输", -1, &title, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         RECT minimize = {bounds.right - 32, 4, bounds.right - 8, 30};
         DrawTextW(dc, g_dropZoneMinimized ? L"+" : L"-", -1, &minimize, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         if (!g_dropZoneMinimized) {
@@ -735,12 +755,12 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         };
 
         makeStatic(L"MintDesk", 36, 30, 400, 42, g_titleFont);
-        makeStatic(L"Remote desktop host", 38, 74, 400, 26, g_bodyFont);
-        makeStatic(L"This PC", 38, 144, 300, 30, g_bodyFont);
-        g_ip = makeStatic(L"Detecting network...", 38, 178, 430, 28, g_bodyFont);
-        makeStatic(L"Video quality", 38, 224, 220, 26, g_bodyFont);
-        makeStatic(L"Resolution", 38, 258, 120, 24, g_bodyFont);
-        makeStatic(L"Refresh rate", 300, 258, 120, 24, g_bodyFont);
+        makeStatic(L"远程桌面主机", 38, 74, 400, 26, g_bodyFont);
+        makeStatic(L"本机", 38, 144, 300, 30, g_bodyFont);
+        g_ip = makeStatic(L"正在检测网络…", 38, 178, 700, 28, g_bodyFont);
+        makeStatic(L"画面设置", 38, 224, 220, 26, g_bodyFont);
+        makeStatic(L"分辨率", 38, 258, 120, 24, g_bodyFont);
+        makeStatic(L"帧率", 300, 258, 120, 24, g_bodyFont);
         g_resolutionCombo = CreateWindowW(L"COMBOBOX", nullptr,
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
             38, 282, 230, 220, window, nullptr, GetModuleHandleW(nullptr), nullptr);
@@ -755,18 +775,19 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         }
         SendMessageW(g_resolutionCombo, WM_SETFONT, reinterpret_cast<WPARAM>(g_bodyFont), TRUE);
         SendMessageW(g_fpsCombo, WM_SETFONT, reinterpret_cast<WPARAM>(g_bodyFont), TRUE);
-        g_status = makeStatic(L"Host is stopped", 38, 320, 700, 30, g_bodyFont);
-        makeButton(L"Apply video settings", kApplyVideoButton, 480, 278, 230);
+        g_status = makeStatic(L"主机未启动", 38, 320, 700, 30, g_bodyFont);
+        makeButton(L"应用画面设置", kApplyVideoButton, 480, 278, 230);
         g_dropZone = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, L"MintDeskDropZone", nullptr,
                                      WS_POPUP | WS_BORDER,
                                      0, 0, 540, 240, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
-        g_start = makeButton(L"Start Host", kStartButton, 38, 368, 150);
-        g_stop = makeButton(L"Stop", kStopButton, 202, 368, 120);
-        makeButton(L"Open received files", kFilesButton, 38, 444, 210);
-        makeButton(L"Open config", kConfigButton, 264, 444, 150);
-        makeButton(L"Refresh", kRefreshButton, 430, 444, 120);
-        makeButton(L"Check updates", kUpdateButton, 568, 444, 150);
-        makeStatic(L"Changes restart the Host video stream. Reconnect the tablet afterward.", 38, 510, 700, 30, g_bodyFont);
+        g_start = makeButton(L"启动主机", kStartButton, 38, 368, 150);
+        g_stop = makeButton(L"停止", kStopButton, 202, 368, 120);
+        g_filePanelToggle = makeButton(L"隐藏文件栏", kToggleFilePanelButton, 338, 368, 180);
+        makeButton(L"打开接收文件夹", kFilesButton, 38, 444, 210);
+        makeButton(L"打开配置", kConfigButton, 264, 444, 150);
+        makeButton(L"刷新状态", kRefreshButton, 430, 444, 120);
+        makeButton(L"检查更新", kUpdateButton, 568, 444, 150);
+        makeStatic(L"更改画面设置会重启视频服务，请在平板重新连接。", 38, 510, 700, 30, g_bodyFont);
         LoadVideoSettingsIntoControls();
         SetTimer(window, kTimerId, 1000, nullptr);
         RefreshUi();
@@ -801,6 +822,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         switch (LOWORD(wParam)) {
         case kStartButton: StartHost(); return 0;
         case kStopButton: StopHost(); return 0;
+        case kToggleFilePanelButton: ToggleFilePanel(); return 0;
         case kFilesButton: OpenPath(ReceivedDirectory()); return 0;
         case kConfigButton: {
             const auto config = AppDirectory() / L"MintDeskHost.ini";
