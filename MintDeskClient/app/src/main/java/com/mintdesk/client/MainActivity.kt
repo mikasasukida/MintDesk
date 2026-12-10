@@ -502,7 +502,11 @@ class MainActivity : Activity() {
                 val latestName = manifest.getString("versionName")
                 val downloadUrl = manifest.getString("downloadUrl")
                 val parsedUrl = URL(downloadUrl)
-                require(parsedUrl.protocol == "https" && parsedUrl.host == "raw.githubusercontent.com") {
+                require(
+                    parsedUrl.protocol == "https" &&
+                        parsedUrl.host == "github.com" &&
+                        parsedUrl.path.startsWith("/mikasasukida/MintDesk/releases/download/")
+                ) {
                     "更新地址无效"
                 }
 
@@ -1883,7 +1887,7 @@ class MainActivity : Activity() {
     companion object {
         private const val TAG = "MintDeskActivity"
         private const val PREFS_NAME = "mintdesk_devices"
-        private const val UPDATE_MANIFEST_URL = "https://github.com/mikasasukida/MintDesk/raw/refs/heads/main/release/android-latest.json?download=1"
+        private const val UPDATE_MANIFEST_URL = "https://github.com/mikasasukida/MintDesk/releases/latest/download/android-latest.json"
         private const val ACTION_UPDATE_INSTALL_STATUS = "com.mintdesk.client.UPDATE_INSTALL_STATUS"
         private const val PREF_HOST = "host"
         private const val PREF_PORT = "port"
