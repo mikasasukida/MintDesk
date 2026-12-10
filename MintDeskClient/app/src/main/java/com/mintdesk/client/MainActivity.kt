@@ -473,10 +473,14 @@ class MainActivity : Activity() {
     }
 
     private fun checkForAppUpdate() {
-        if (updateInProgress) return
+        if (updateInProgress) {
+            Toast.makeText(this, "更新操作正在进行，请稍等。", Toast.LENGTH_SHORT).show()
+            return
+        }
         updateInProgress = true
         checkUpdateButton.isEnabled = false
         setStatus("正在检查更新…")
+        Toast.makeText(this, "正在检查 MintDeskClient 更新…", Toast.LENGTH_SHORT).show()
 
         Thread {
             var connection: HttpURLConnection? = null
@@ -504,6 +508,11 @@ class MainActivity : Activity() {
                     checkUpdateButton.isEnabled = true
                     if (latestCode <= BuildConfig.VERSION_CODE) {
                         setStatus("当前已是最新版本（${BuildConfig.VERSION_NAME}）。")
+                        AlertDialog.Builder(this)
+                            .setTitle("检查更新")
+                            .setMessage("MintDeskClient ${BuildConfig.VERSION_NAME} 已是最新版本。")
+                            .setPositiveButton("知道了", null)
+                            .show()
                     } else {
                         AlertDialog.Builder(this)
                             .setTitle("发现新版本 $latestName")
@@ -522,7 +531,13 @@ class MainActivity : Activity() {
                 mainHandler.post {
                     updateInProgress = false
                     checkUpdateButton.isEnabled = true
-                    setStatus("检查更新失败：${error.message ?: error.javaClass.simpleName}")
+                    val message = "检查更新失败：${error.message ?: error.javaClass.simpleName}"
+                    setStatus(message)
+                    AlertDialog.Builder(this)
+                        .setTitle("更新检查失败")
+                        .setMessage(message)
+                        .setPositiveButton("知道了", null)
+                        .show()
                 }
             } finally {
                 connection?.disconnect()
