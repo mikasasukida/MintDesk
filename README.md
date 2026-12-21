@@ -20,6 +20,7 @@ MintDesk is an experimental remote desktop/control project for personal campus-n
 - Drag files onto the dedicated upload box in the Windows Host window to queue them for Android transfer.
 - No application-level 100 MB file limit; practical limits still depend on available memory and storage.
 - Windows clipboard files are offered to Android first; the user chooses when to download them.
+- Minimizing or closing the Windows Host window keeps the Host running in the system tray. The tray menu can reopen the window or exit and stop the Host.
 
 ## Project Layout
 
@@ -45,6 +46,10 @@ Build environment used during development:
 - NVIDIA driver with NVENC support
 
 Runtime package is included under `release/`.
+
+The current Windows Host package is **0.3.2**. Its launcher stays in the system
+tray when minimized or closed, so the tablet connection continues in the
+background. Right-click the tray icon to reopen the launcher or exit the Host.
 
 Start `MintDeskHostApp.exe` for the desktop interface. It shows the current
 IPv4 address, the video/input/file ports, Host status, the received-file

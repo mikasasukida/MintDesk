@@ -32,7 +32,12 @@ constexpr int kDownloadButtonBase = 7000;
 constexpr UINT_PTR kTimerId = 1;
 constexpr UINT kStatusMessage = WM_APP + 1;
 constexpr UINT kUpdateFinishedMessage = WM_APP + 2;
-constexpr wchar_t kCurrentVersion[] = L"0.3.1";
+constexpr UINT kTrayMessage = WM_APP + 3;
+constexpr UINT kExitMessage = WM_APP + 4;
+constexpr UINT kTrayOpenCommand = 1101;
+constexpr UINT kTrayExitCommand = 1102;
+constexpr UINT kTrayIconId = 1;
+constexpr wchar_t kCurrentVersion[] = L"0.3.2";
 constexpr wchar_t kManifestUrl[] = L"https://api.github.com/repos/mikasasukida/MintDesk/contents/release/latest.json?ref=main";
 
 HWND g_status = nullptr;
@@ -49,6 +54,9 @@ HFONT g_bodyFont = nullptr;
 HBRUSH g_panelBrush = nullptr;
 bool g_updateRunning = false;
 bool g_dropZoneMinimized = false;
+bool g_trayIconAdded = false;
+bool g_trayIconOwned = false;
+NOTIFYICONDATAW g_trayIcon{};
 int g_offerScroll = 0;
 const std::vector<std::pair<std::wstring, std::wstring>> kResolutionOptions{
     {L"原生分辨率", L"native"},
@@ -294,7 +302,7 @@ void CheckForUpdates(HWND window) {
                                 nullptr,
                                 SW_HIDE
                             );
-                            PostMessageW(window, WM_CLOSE, 0, 0);
+                            PostMessageW(window, kExitMessage, 0, 0);
                             return;
                         }
                         result = L"Update download failed.";
@@ -461,6 +469,89 @@ void StopHost() {
     CloseHandle(g_hostProcess);
     g_hostProcess = nullptr;
     RefreshUi();
+}
+
+bool AddTrayIcon(HWND window) {
+    if (g_trayIconAdded) {
+        return true;
+    }
+
+    g_trayIcon = {};
+    g_trayIcon.cbSize = sizeof(g_trayIcon);
+    g_trayIcon.hWnd = window;
+    g_trayIcon.uID = kTrayIconId;
+    g_trayIcon.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    g_trayIcon.uCallbackMessage = kTrayMessage;
+    const auto iconPath = AppDirectory() / L"mintdesk.ico";
+    g_trayIcon.hIcon = static_cast<HICON>(LoadImageW(
+        nullptr, iconPath.c_str(), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON),
+        GetSystemMetrics(SM_CYSMICON), LR_LOADFROMFILE | LR_DEFAULTSIZE));
+    g_trayIconOwned = g_trayIcon.hIcon != nullptr;
+    if (!g_trayIcon.hIcon) {
+        g_trayIcon.hIcon = LoadIconW(nullptr, MAKEINTRESOURCEW(32512));
+    }
+    lstrcpynW(g_trayIcon.szTip, L"MintDesk Host 正在后台运行", ARRAYSIZE(g_trayIcon.szTip));
+
+    g_trayIconAdded = Shell_NotifyIconW(NIM_ADD, &g_trayIcon) != FALSE;
+    if (!g_trayIconAdded && g_trayIconOwned) {
+        DestroyIcon(g_trayIcon.hIcon);
+        g_trayIcon.hIcon = nullptr;
+        g_trayIconOwned = false;
+    }
+    return g_trayIconAdded;
+}
+
+void RemoveTrayIcon() {
+    if (g_trayIconAdded) {
+        Shell_NotifyIconW(NIM_DELETE, &g_trayIcon);
+        g_trayIconAdded = false;
+    }
+    if (g_trayIconOwned && g_trayIcon.hIcon) {
+        DestroyIcon(g_trayIcon.hIcon);
+        g_trayIcon.hIcon = nullptr;
+        g_trayIconOwned = false;
+    }
+}
+
+void HideToTray(HWND window) {
+    if (!AddTrayIcon(window)) {
+        SetStatus(L"无法创建托盘图标，主窗口保持打开。");
+        return;
+    }
+    ShowWindow(window, SW_HIDE);
+}
+
+void RestoreFromTray(HWND window) {
+    ShowWindow(window, SW_SHOW);
+    ShowWindow(window, SW_RESTORE);
+    SetForegroundWindow(window);
+    RefreshUi();
+}
+
+void ShowTrayMenu(HWND window) {
+    HMENU menu = CreatePopupMenu();
+    if (!menu) {
+        return;
+    }
+    AppendMenuW(menu, MF_STRING, kTrayOpenCommand, L"打开 MintDesk Host");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, kTrayExitCommand, L"退出并停止主机");
+    POINT cursor{};
+    GetCursorPos(&cursor);
+    SetForegroundWindow(window);
+    TrackPopupMenu(menu, TPM_RIGHTBUTTON, cursor.x, cursor.y, 0, window, nullptr);
+    PostMessageW(window, WM_NULL, 0, 0);
+    DestroyMenu(menu);
+}
+
+void ExitApplication(HWND window) {
+    RemoveTrayIcon();
+    StopHost();
+    if (g_dropZone) {
+        DestroyWindow(g_dropZone);
+        g_dropZone = nullptr;
+    }
+    DestroyWindow(window);
 }
 
 void LoadVideoSettingsIntoControls() {
@@ -796,6 +887,25 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
     case WM_TIMER:
         RefreshUi();
         return 0;
+    case WM_SIZE:
+        if (wParam == SIZE_MINIMIZED) {
+            HideToTray(window);
+            return 0;
+        }
+        break;
+    case kExitMessage:
+        ExitApplication(window);
+        return 0;
+    case kTrayMessage:
+        if (lParam == WM_LBUTTONUP || lParam == WM_LBUTTONDBLCLK) {
+            RestoreFromTray(window);
+            return 0;
+        }
+        if (lParam == WM_RBUTTONUP || lParam == WM_CONTEXTMENU) {
+            ShowTrayMenu(window);
+            return 0;
+        }
+        break;
     case WM_DROPFILES: {
         QueueDroppedFiles(reinterpret_cast<HDROP>(wParam));
         return 0;
@@ -820,6 +930,8 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
     }
     case WM_COMMAND:
         switch (LOWORD(wParam)) {
+        case kTrayOpenCommand: RestoreFromTray(window); return 0;
+        case kTrayExitCommand: ExitApplication(window); return 0;
         case kStartButton: StartHost(); return 0;
         case kStopButton: StopHost(); return 0;
         case kToggleFilePanelButton: ToggleFilePanel(); return 0;
@@ -847,14 +959,15 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         SetTextColor(reinterpret_cast<HDC>(wParam), RGB(201, 209, 217));
         return reinterpret_cast<LRESULT>(g_panelBrush);
     case WM_CLOSE:
+        HideToTray(window);
+        return 0;
+    case WM_DESTROY:
+        RemoveTrayIcon();
         StopHost();
         if (g_dropZone) {
             DestroyWindow(g_dropZone);
             g_dropZone = nullptr;
         }
-        DestroyWindow(window);
-        return 0;
-    case WM_DESTROY:
         KillTimer(window, kTimerId);
         DeleteObject(g_titleFont);
         DeleteObject(g_bodyFont);
